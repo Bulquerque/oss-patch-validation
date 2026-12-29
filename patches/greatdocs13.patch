@@ -1,0 +1,127 @@
+diff --git a/great_docs/_checks/examples.py b/great_docs/_checks/examples.py
+index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184b629a4e9 100644
+--- a/great_docs/_checks/examples.py
++++ b/great_docs/_checks/examples.py
+@@ -4,6 +4,7 @@ import json
+ import re
+ import subprocess
+ import tempfile
++from collections import Counter
+ from concurrent.futures import ProcessPoolExecutor, as_completed
+ from concurrent.futures.process import BrokenProcessPool
+ from dataclasses import asdict, dataclass, field
+@@ -103,7 +104,7 @@ def _page_opted_out(text: str) -> bool:
+     return False
+ 
+ 
+-def extract_cells(text: str) -> list[Cell]:
++def extract_cells(text: str, *, include_skipped: bool = False) -> list[Cell]:
+     lines = text.split("\n")
+     cells: list[Cell] = []
+     cell_index = 0
+@@ -138,10 +139,9 @@ def extract_cells(text: str) -> list[Cell]:
+             else:
+                 break
+ 
+-        if options.get("eval", "").lower() in ("false", "no"):
+-            cell_index += 1
+-            continue
+-        if options.get("check", "").lower() in ("false", "no"):
++        if not include_skipped and any(
++            options.get(key, "").lower() in ("false", "no") for key in ("eval", "check")
++        ):
+             cell_index += 1
+             continue
+ 
+@@ -398,13 +398,26 @@ def _strip_html_tags(html: str) -> str:
+     return unescape(_HTML_TAG_RE.sub("", html))
+ 
+ 
+-def _parse_errors_from_html(html: str, cells: list[Cell]) -> list[CellError]:
++def _parse_errors_from_html(
++    html: str, cells: list[Cell], *, check_qmd: str | None = None
++) -> list[CellError]:
++    if "cell-output-error" not in html:
++        return []
+     errors: list[CellError] = []
+ 
+-    cell_source_map: dict[str, Cell] = {}
+-    for cell in cells:
+-        normalized = cell.source.strip()
+-        cell_source_map[normalized] = cell
++    # Source text is not an identifier. A hidden or unevaluated duplicate can
++    # occupy a different position in the rendered document. Never guess which
++    # cell authorized suppression when either side has more than one match.
++    originals = extract_cells(check_qmd, include_skipped=True) if check_qmd is not None else cells
++    original_count = Counter(c.source.strip() for c in originals)
++    rendered_count = Counter(
++        _strip_html_tags(match.group(1)).strip() for match in _HTML_SOURCE_RE.finditer(html)
++    )
++    cell_source_map = {
++        source: c
++        for c in cells
++        if (source := c.source.strip()) and original_count[source] == rendered_count[source] == 1
++    }
+ 
+     parts = _HTML_CELL_SPLIT_RE.split(html)
+     cell_chunks: list[str] = []
+@@ -526,7 +539,7 @@ def _render_page_with_quarto(
+             )
+ 
+         html = output_html.read_text(encoding="utf-8")
+-        errors = _parse_errors_from_html(html, cells)
++        errors = _parse_errors_from_html(html, cells, check_qmd=prepared)
+ 
+         return PageResult(
+             path=page_label,
+diff --git a/tests/test_check_examples.py b/tests/test_check_examples.py
+index 0bc16285b5a1bf38bfdac797c2d329ffb9fd7085..8f91684c985cbd62a5dad02c20c175dbd361ab3c 100644
+--- a/tests/test_check_examples.py
++++ b/tests/test_check_examples.py
+@@ -885,6 +885,46 @@ class TestParseErrorsFromHtml:
+         assert errors[0].error_type == "TypeError"
+         assert errors[0].cell_index == 1
+ 
++    @pytest.mark.parametrize("intentional", [0, 1])
++    @pytest.mark.parametrize("visible", [(0,), (1,), (0, 1)])
++    def test_ambiguous_source_never_suppresses_error(self, intentional, visible):
++        cells = [Cell(i, "f()", {"error": "true"} if i == intentional else {}) for i in range(2)]
++        html = "".join(self._make_cell_html("f()", f"ValueError: {i}") for i in visible)
++        errors = _parse_errors_from_html(html, cells)
++        assert [(e.cell_index, e.error_message) for e in errors] == [(-1, str(i)) for i in visible]
++
++    @pytest.mark.parametrize("option", ["eval: false", "check: no"])
++    def test_skipped_duplicate_does_not_disappear_from_source_counts(self, option):
++        qmd = f"```{{python}}\n#| {option}\nf()\n```\n```{{python}}\n#| error: true\nf()\n```"
++        errors = _parse_errors_from_html(
++            self._make_cell_html("f()", "ValueError: unknown"),
++            extract_cells(qmd),
++            check_qmd=_prepare_qmd_for_check(qmd),
++        )
++        assert [(e.cell_index, e.error_message) for e in errors] == [(-1, "unknown")]
++
++    def test_unmatched_rendered_duplicate_cannot_borrow_error_option(self):
++        html = self._make_cell_html("f()") + self._make_cell_html("f()", "ValueError: foreign")
++        errors = _parse_errors_from_html(html, [Cell(0, "f()", {"error": "true"})])
++        assert [(e.cell_index, e.error_message) for e in errors] == [(-1, "foreign")]
++
++    @requires_quarto
++    def test_duplicate_failure_survives_real_example_check(self, tmp_path, monkeypatch):
++        monkeypatch.chdir(tmp_path)
++        qmd = tmp_path / "duplicate.qmd"
++        qmd.write_text(
++            "```{python}\nraise ValueError('duplicate sentinel')\n```\n\n"
++            "```{python}\n#| error: true\nraise ValueError('duplicate sentinel')\n```\n",
++            encoding="utf-8",
++        )
++        result = CliRunner().invoke(
++            cli, ["check-examples", "--json-output", "--no-docstrings", qmd.name]
++        )
++        assert result.exit_code == 1
++        data = json.loads(result.output)
++        assert data["summary"]["pages_failed"] == 1
++        assert any("duplicate sentinel" in e["error_message"] for e in data["pages"][0]["errors"])
++
+     def test_traceback_extracted(self):
+         tb = "Traceback (most recent call last):\n  File ...\nValueError: test"
+         html = self._make_cell_html("bad()", tb)
