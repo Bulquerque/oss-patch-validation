@@ -6,7 +6,7 @@ set -euo pipefail
 umask 077
 work="$(mktemp -d)"
 image="candidate-greatdocs13-$(date +%s):local"
-suffix="gd13-$(date +%s)-$"
+suffix="gd13-$(date +%s)-${BASHPID}"
 relay="docs-relay-$suffix"
 net="docs-only-$suffix"
 relayimage="docs-relay-$suffix:local"
@@ -23,16 +23,16 @@ git -C "$work/src" fetch --no-tags --depth=1 'https://github.com/posit-dev/great
 git -C "$work/src" checkout --quiet --detach FETCH_HEAD
 test "$(git -C "$work/src" rev-parse HEAD)" = 'ae431013398b115cef593c37ec4d109a02784461'
 patchfile="${1:?pass exact local patch path}"
-test "$(sha256sum "$patchfile" | cut -d' ' -f1)" = '5ec1044af15152f99b2c7d02ff289a5326bd5b9313eba608664f4356c17cabd5'
+test "$(sha256sum "$patchfile" | cut -d' ' -f1)" = 'ff7e962ea1d20988f5c25dfb809dd00253d0a31cf1529f1cbd5b9f74047209cd'
 cp -- "$patchfile" "$work/change.patch"
 git -C "$work/src" apply --check --index "$work/change.patch"
 git -C "$work/src" apply --index "$work/change.patch"
-test "$(git -C "$work/src" write-tree)" = '61f37ca211c9f366ba7264cc08c13fe4f39070ea'
+test "$(git -C "$work/src" write-tree)" = 'b9813c946308a8fce051bc9f9bb7d603733c7f3a'
 git -C "$work/src" diff --cached --check
-git -C "$work/src" -c user.name='CI local fixture' -c user.email='ci@example.invalid' commit -qm 'Offline verification of cf105deb5960e5c68688316370bf72183e90b8e8'
+git -C "$work/src" -c user.name='CI local fixture' -c user.email='ci@example.invalid' commit -qm 'Offline verification of revised repeated-cell handling'
 test "$(git -C "$work/src" rev-parse HEAD^)" = 'ae431013398b115cef593c37ec4d109a02784461'
 test ! -f "$work/src/.env"
-printf 'Verified upstream base=%s and candidate tree=%s (authored commit %s)\n' 'ae431013398b115cef593c37ec4d109a02784461' '61f37ca211c9f366ba7264cc08c13fe4f39070ea' 'cf105deb5960e5c68688316370bf72183e90b8e8'
+printf 'Verified upstream base=%s and candidate tree=%s (%s)\n' 'ae431013398b115cef593c37ec4d109a02784461' 'b9813c946308a8fce051bc9f9bb7d603733c7f3a' 'revised repeated-cell handling'
 cat > "$work/Dockerfile" <<'DOCKERFILE'
 # syntax=docker/dockerfile:1
 FROM python:3.13-bookworm
@@ -59,12 +59,17 @@ RUN uv lock --python /usr/local/bin/python && uv sync --extra dev --frozen --pyt
 DOCKERFILE
 export DOCKER_BUILDKIT=1
 docker build --tag "$image" "$work"
-offline=0
+run_offline() {
 # Keep each failure visible; never describe partial/focused runs as complete.
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --pids-limit 1024 --cpus=2 \
   -e PYTEST_XDIST_AUTO_NUM_WORKERS=2 -e UV_OFFLINE=1 -e XDG_CACHE_HOME=/home/reviewer/.cache \
   "$image" bash -c '
     set -uo pipefail
+    case "$1" in
+      candidate) ;;
+      base) git checkout --quiet --detach ae431013398b115cef593c37ec4d109a02784461 || exit 92 ;;
+      *) exit 2 ;;
+    esac
     test ! -f .env || exit 91
     rc=0
     run() { echo "==> $*"; "$@"; result=$?; echo "result=$result"; if test "$result" != 0; then rc=1; fi; }
@@ -81,7 +86,15 @@ docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges -
     run make quarto-project-diff QUARTO_PROJECT_DIFF_ARGS="--base ae431013398b115cef593c37ec4d109a02784461 --fail-on regression --out /tmp/qd-report"
     test ! -f /tmp/qd-report/report.txt || tail -n 25 /tmp/qd-report/report.txt
     exit "$rc"
-  ' || offline=$?
+  ' offline-suite "$1"
+}
+offline=0
+run_offline candidate || offline=$?
+if (( offline != 0 )); then
+  baseline=0
+  run_offline base || baseline=$?
+  printf 'baseline_gate=%s (diagnostic, not a waiver)\n' "$baseline"
+fi
 printf 'offline_gate=%s\n' "$offline"
 
 # Real public static docs test. No test container can route to the internet. Its only

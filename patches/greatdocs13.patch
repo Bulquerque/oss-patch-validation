@@ -1,8 +1,8 @@
 diff --git a/great_docs/_checks/examples.py b/great_docs/_checks/examples.py
-index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184b629a4e9 100644
+index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..67659cdb989be68dc5491af204915daac4944d7e 100644
 --- a/great_docs/_checks/examples.py
 +++ b/great_docs/_checks/examples.py
-@@ -4,6 +4,7 @@ import json
+@@ -4,6 +4,7 @@
  import re
  import subprocess
  import tempfile
@@ -10,7 +10,7 @@ index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184
  from concurrent.futures import ProcessPoolExecutor, as_completed
  from concurrent.futures.process import BrokenProcessPool
  from dataclasses import asdict, dataclass, field
-@@ -103,7 +104,7 @@ def _page_opted_out(text: str) -> bool:
+@@ -103,7 +104,7 @@
      return False
  
  
@@ -19,7 +19,7 @@ index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184
      lines = text.split("\n")
      cells: list[Cell] = []
      cell_index = 0
-@@ -138,10 +139,9 @@ def extract_cells(text: str) -> list[Cell]:
+@@ -138,10 +139,9 @@
              else:
                  break
  
@@ -33,7 +33,7 @@ index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184
              cell_index += 1
              continue
  
-@@ -398,13 +398,26 @@ def _strip_html_tags(html: str) -> str:
+@@ -398,13 +398,29 @@
      return unescape(_HTML_TAG_RE.sub("", html))
  
  
@@ -57,6 +57,9 @@ index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184
 +    rendered_count = Counter(
 +        _strip_html_tags(match.group(1)).strip() for match in _HTML_SOURCE_RE.finditer(html)
 +    )
++    expected_error_count = Counter(
++        c.source.strip() for c in cells if c.options.get("error", "").lower() in ("true", "yes")
++    )
 +    cell_source_map = {
 +        source: c
 +        for c in cells
@@ -65,7 +68,23 @@ index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184
  
      parts = _HTML_CELL_SPLIT_RE.split(html)
      cell_chunks: list[str] = []
-@@ -526,7 +539,7 @@ def _render_page_with_quarto(
+@@ -422,11 +438,10 @@
+ 
+         matched_cell = cell_source_map.get(raw_source)
+ 
+-        # Cells with `#| error: true` intentionally error — don't report them
+-        if matched_cell and matched_cell.options.get("error", "").lower() in (
+-            "true",
+-            "yes",
+-        ):
++        # A duplicate can be intentional without a unique cell ID only when
++        # every original authorized errors and no copy is missing or extra.
++        expected = expected_error_count[raw_source]
++        if expected and expected == original_count[raw_source] == rendered_count[raw_source]:
+             continue
+ 
+         error_text = _strip_html_tags(err_match.group(1)).strip()
+@@ -526,7 +541,7 @@
              )
  
          html = output_html.read_text(encoding="utf-8")
@@ -75,10 +94,10 @@ index 673cbc643d7b6c1b3e415ffbf0f68faa61c53fa3..acf271659b3aa2647d3997a266450184
          return PageResult(
              path=page_label,
 diff --git a/tests/test_check_examples.py b/tests/test_check_examples.py
-index 0bc16285b5a1bf38bfdac797c2d329ffb9fd7085..8f91684c985cbd62a5dad02c20c175dbd361ab3c 100644
+index 0bc16285b5a1bf38bfdac797c2d329ffb9fd7085..615866b3c2167978e446ca1ff160f7e7f5afafe7 100644
 --- a/tests/test_check_examples.py
 +++ b/tests/test_check_examples.py
-@@ -885,6 +885,46 @@ class TestParseErrorsFromHtml:
+@@ -885,6 +885,54 @@
          assert errors[0].error_type == "TypeError"
          assert errors[0].cell_index == 1
  
@@ -89,6 +108,14 @@ index 0bc16285b5a1bf38bfdac797c2d329ffb9fd7085..8f91684c985cbd62a5dad02c20c175db
 +        html = "".join(self._make_cell_html("f()", f"ValueError: {i}") for i in visible)
 +        errors = _parse_errors_from_html(html, cells)
 +        assert [(e.cell_index, e.error_message) for e in errors] == [(-1, str(i)) for i in visible]
++
++    @pytest.mark.parametrize("rendered", [1, 2, 3])
++    def test_repeated_expected_errors_need_matching_counts(self, rendered):
++        cells = [Cell(0, "f()", {"error": "true"}), Cell(1, "f()", {"error": "yes"})]
++        html = "".join(self._make_cell_html("f()", f"ValueError: {i}") for i in range(rendered))
++        errors = _parse_errors_from_html(html, cells)
++        expected = [] if rendered == 2 else [(-1, str(i)) for i in range(rendered)]
++        assert [(e.cell_index, e.error_message) for e in errors] == expected
 +
 +    @pytest.mark.parametrize("option", ["eval: false", "check: no"])
 +    def test_skipped_duplicate_does_not_disappear_from_source_counts(self, option):

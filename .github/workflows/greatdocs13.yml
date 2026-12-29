@@ -19,7 +19,7 @@ jobs:
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 2 -o verify.sh "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/runners/greatdocs13.sh"
           curl -fsSL --retry 2 -o change.patch "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/patches/greatdocs13.patch"
-          echo '81fbb425c648aaa2f081f442c029cda997ccc76f1912f466b4e84e43243b29d9  verify.sh' | sha256sum -c -
-          echo '5ec1044af15152f99b2c7d02ff289a5326bd5b9313eba608664f4356c17cabd5  change.patch' | sha256sum -c -
+          echo '512b66a9fcba2b6cfbca3ff2702c3cd4eaacaaa8b0a24dcd5bdf6a354c82702d  verify.sh' | sha256sum -c -
+          echo 'ff7e962ea1d20988f5c25dfb809dd00253d0a31cf1529f1cbd5b9f74047209cd  change.patch' | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/empty-home-greatdocs13"
           env -i HOME="$RUNNER_TEMP/empty-home-greatdocs13" PATH="$PATH" bash verify.sh "$RUNNER_TEMP/change.patch"
