@@ -1,0 +1,45 @@
+name: Isolated verification of freqtrade candidate
+'on':
+  push:
+    branches: ['verify/nine']
+    paths: ['candidates/freqtrade/**', '.github/workflows/freqtrade-offline.yml']
+permissions:
+  contents: read
+concurrency:
+  group: verify-freqtrade-candidate
+  cancel-in-progress: false
+jobs:
+  offline-suite:
+    if: github.repository == 'Bulquerque/oss-patch-validation' && github.ref == 'refs/heads/verify/nine'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build isolated dependency image
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'e0138a5c620e391613728d9996c1626064d29c17aa435eea14aefdbf725e6811  candidates/freqtrade/candidate.patch' | sha256sum -c -
+          docker version --format '{{.Server.Version}}'
+          docker build --pull --tag local-repro-freqtrade candidates/freqtrade
+          docker image inspect --format '{{.Id}}' local-repro-freqtrade
+      - name: Full offline unit suite (baseline only if candidate fails)
+        shell: bash
+        run: |
+          set -euo pipefail
+          opts=(--rm --network none --user 10001:10001 --cap-drop ALL --security-opt=no-new-privileges --pids-limit 2048)
+          set +e
+          docker run "${opts[@]}" local-repro-freqtrade candidate 2>&1 | tee "$RUNNER_TEMP/candidate.log"
+          candidate_rc=${PIPESTATUS[0]}
+          set -e
+          echo "Candidate exit: $candidate_rc" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$candidate_rc" != 0 ]]; then
+            set +e
+            docker run "${opts[@]}" local-repro-freqtrade base 2>&1 | tee "$RUNNER_TEMP/baseline.log"
+            base_rc=${PIPESTATUS[0]}
+            set -e
+            echo "Baseline exit: $base_rc (diagnostic, not a waiver)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$candidate_rc"
