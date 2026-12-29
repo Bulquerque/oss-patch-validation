@@ -1,0 +1,39 @@
+diff --git a/freqtrade/data/metrics.py b/freqtrade/data/metrics.py
+index a059bdc415c824b417fd1224b3678e8cf77bec2f..c41377ab796776e821f0ea72a4ab6708ad4e03ef 100644
+--- a/freqtrade/data/metrics.py
++++ b/freqtrade/data/metrics.py
+@@ -249,7 +249,7 @@ def calculate_max_drawdown(
+     max_drawdown_rel = max_drawdown_df.at[idxmin, "drawdown_relative"]
+ 
+     # Calculate current drawdown
+-    current_high_idx = max_drawdown_df["high_value"].iloc[:-1].idxmax()
++    current_high_idx = max_drawdown_df["high_value"].idxmax()
+     current_high_date = profit_results.at[max(current_high_idx - 1, 0), date_col]
+     current_high_value = max_drawdown_df.iloc[-1]["high_value"]
+     current_cumulative = max_drawdown_df.iloc[-1]["cumulative"]
+diff --git a/tests/data/test_metrics.py b/tests/data/test_metrics.py
+index 34f0679f79afc14cb5c7330754f8e40b1f67216d..26039c4830ae7a7fb1e1661939536d6087215135 100644
+--- a/tests/data/test_metrics.py
++++ b/tests/data/test_metrics.py
+@@ -170,6 +170,21 @@ def test_calculate_max_drawdown(testdatadir):
+         calculate_underwater(DataFrame())
+ 
+ 
++@pytest.mark.parametrize(
++    ("last_profit", "peak_day", "peak_value", "current_drawdown"),
++    [(8.0, 2, 15.0, 0.0), (1.0, 0, 10.0, 2.0)],
++)
++def test_current_drawdown_peak(last_profit, peak_day, peak_value, current_drawdown):
++    dates = [dt_utc(2025, 1, day) for day in (1, 2, 3)]
++    trades = DataFrame({"close_date": dates, "profit_abs": [10.0, -3.0, last_profit]})
++
++    drawdown = calculate_max_drawdown(trades, starting_balance=100.0)
++
++    assert drawdown.current_high_date == dates[peak_day]
++    assert drawdown.current_high_value == peak_value
++    assert drawdown.current_drawdown_abs == current_drawdown
++
++
+ def test_calculate_max_drawdown_from_balance():
+     balance_history = DataFrame(
+         {
