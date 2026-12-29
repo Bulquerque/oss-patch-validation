@@ -1,0 +1,25 @@
+name: Candidate validation openalgo05
+"on":
+  push:
+    branches: ["ci-only/validation-openalgo05"]
+permissions: {}
+concurrency:
+  group: verify-openalgo05
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository_owner == 'Bulquerque' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Fetch and verify the scripts at this push's exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 -o verify.sh "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/runners/openalgo05.sh"
+          curl -fsSL --retry 2 -o change.patch "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/patches/openalgo05.patch"
+          echo 'fd530a911057e87640edef19fe1b466dc98a4a45cdf95d9e05539255ff3c1abe  verify.sh' | sha256sum -c -
+          echo 'd576c137ec578d52b1d6b384766b4d1a451b93f9e39b69847afa99c21201bc0f  change.patch' | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/empty-home-openalgo05"
+          env -i HOME="$RUNNER_TEMP/empty-home-openalgo05" PATH="$PATH" bash verify.sh "$RUNNER_TEMP/change.patch"
