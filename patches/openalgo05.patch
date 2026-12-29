@@ -1,0 +1,47 @@
+diff --git a/portfolio/walkforward.py b/portfolio/walkforward.py
+index b09a0ed31798e8ae7b501c4ee75ae92cc7b9e375..a2cc3275f574f7a3a7191575b555a5251f6bfe6f 100644
+--- a/portfolio/walkforward.py
++++ b/portfolio/walkforward.py
+@@ -169,7 +169,9 @@ def monte_carlo(
+         path = _bootstrap_path(values, block, rng)
+         curve = np.cumprod(1.0 + path)
+         finals[i] = curve[-1] - 1.0
+-        drawdowns[i] = float((curve / np.maximum.accumulate(curve) - 1.0).min())
++        # Equity starts at one before the first sampled return.
++        peaks = np.maximum(1.0, np.maximum.accumulate(curve))
++        drawdowns[i] = float((curve / peaks - 1.0).min())
+ 
+     years = n / TRADING_DAYS
+     cagrs = np.sign(1.0 + finals) * np.abs(1.0 + finals) ** (1.0 / years) - 1.0
+diff --git a/test/test_portfolio_engine.py b/test/test_portfolio_engine.py
+index cc278b9f23db9ef12cede242163a0bba0f2ab3f7..a7ef03fcb9929ca4aca342e9b6af42715757e1e6 100644
+--- a/test/test_portfolio_engine.py
++++ b/test/test_portfolio_engine.py
+@@ -40,7 +40,7 @@ from portfolio.engine import Costs, normalise_weights, run_backtest
+ from portfolio.health import grade_for, portfolio_health
+ from portfolio.holdings import Holding, holdings_summary, parse_holdings
+ from portfolio.rebalance import RebalancePolicy, calendar_dates, drifted
+-from portfolio.walkforward import _bootstrap_path, walk_forward
++from portfolio.walkforward import _bootstrap_path, monte_carlo, walk_forward
+ 
+ 
+ def matrix(data: dict[str, list[float]], start: str = "2024-01-01") -> PriceMatrix:
+@@ -876,6 +876,18 @@ class TestRobustnessCalculations:
+ 
+         assert out["windows"][0]["total_return"] == pytest.approx(direct.total_return)
+ 
++    @pytest.mark.parametrize(
++        ("daily_return", "expected"),
++        [(-0.01, 0.99**4 - 1.0), (-1.0, -1.0), (0.01, 0.0)],
++    )
++    def test_monte_carlo_drawdown_includes_initial_capital(self, daily_return, expected):
++        # Constant returns make every resampled path identical.
++        result = monte_carlo(pd.Series([daily_return] * 4), simulations=5, block=2, seed=99)
++        assert result["worst_drawdown_seen"] == pytest.approx(expected)
++        assert result["max_drawdown"] == pytest.approx(
++            dict.fromkeys(("p05", "p25", "median", "p75", "p95"), expected)
++        )
++
+     def test_block_bootstrap_keeps_full_length_and_last_start(self):
+         class FakeRng:
+             def __init__(self):
