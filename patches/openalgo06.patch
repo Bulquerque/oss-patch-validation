@@ -1,0 +1,40 @@
+diff --git a/portfolio/walkforward.py b/portfolio/walkforward.py
+index b09a0ed31798e8ae7b501c4ee75ae92cc7b9e375..169e3b99d181ee1b36d3fe898af17e0f3b55d2f9 100644
+--- a/portfolio/walkforward.py
++++ b/portfolio/walkforward.py
+@@ -62,7 +62,7 @@ def walk_forward(
+     step = max(1, int(step_years * TRADING_DAYS))
+     index = prices.closes.index
+ 
+-    if len(index) < window + 1:
++    if index.empty or len(index) < window:
+         return {
+             "windows": [],
+             "summary": None,
+diff --git a/test/test_portfolio_engine.py b/test/test_portfolio_engine.py
+index cc278b9f23db9ef12cede242163a0bba0f2ab3f7..f1887961eda1ab0d3a1e9f775a1eebbb26218980 100644
+--- a/test/test_portfolio_engine.py
++++ b/test/test_portfolio_engine.py
+@@ -833,6 +833,22 @@ class TestPriceCache:
+ 
+ 
+ class TestRobustnessCalculations:
++    @pytest.mark.parametrize(("sessions", "windows"), [(251, 0), (252, 1), (253, 1), (378, 2)])
++    def test_walk_forward_includes_a_complete_window(self, sessions, windows):
++        prices = matrix({"A": (100.0 * 1.001 ** np.arange(sessions)).tolist()})
++        result = walk_forward(prices, {"A": 1.0}, window_years=1.0, step_years=0.5)
++        assert len(result["windows"]) == windows
++        if not windows:
++            assert result["summary"] is None
++            return
++        assert result["summary"]["count"] == windows
++        for i, window in enumerate(result["windows"]):
++            begin = i * 126
++            assert window["start"] == str(prices.closes.index[begin].date())
++            assert window["end"] == str(prices.closes.index[begin + 251].date())
++            assert window["sessions"] == 252
++            assert window["total_return"] == pytest.approx(1.001**251 - 1.0)
++
+     def test_walk_forward_uses_requested_initial_capital(self):
+         index = pd.bdate_range("2023-01-02", periods=300)
+         prices = PriceMatrix(
