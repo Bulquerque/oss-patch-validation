@@ -1,0 +1,25 @@
+name: Candidate validation greatdocs13
+"on":
+  push:
+    branches: ["ci-only/validation-greatdocs13"]
+permissions: {}
+concurrency:
+  group: verify-greatdocs13
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.repository_owner == 'Bulquerque' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Fetch and verify the scripts at this push's exact revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 2 -o verify.sh "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/runners/greatdocs13.sh"
+          curl -fsSL --retry 2 -o change.patch "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${GITHUB_SHA}/patches/greatdocs13.patch"
+          echo '81fbb425c648aaa2f081f442c029cda997ccc76f1912f466b4e84e43243b29d9  verify.sh' | sha256sum -c -
+          echo '5ec1044af15152f99b2c7d02ff289a5326bd5b9313eba608664f4356c17cabd5  change.patch' | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/empty-home-greatdocs13"
+          env -i HOME="$RUNNER_TEMP/empty-home-greatdocs13" PATH="$PATH" bash verify.sh "$RUNNER_TEMP/change.patch"
