@@ -18,6 +18,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build isolated dependency image
+        id: build_image
         shell: bash
         run: |
           set -euo pipefail
@@ -25,11 +26,11 @@ jobs:
           docker version --format '{{.Server.Version}}'
           docker build --pull --tag local-repro-freqtrade candidates/freqtrade
           docker image inspect --format '{{.Id}}' local-repro-freqtrade
-      - name: Full offline unit suite (baseline only if candidate fails)
+      - name: Offline suite (dependency audit runs in its own mandatory step)
         shell: bash
         run: |
           set -euo pipefail
-          opts=(--rm --network none --user 10001:10001 --cap-drop ALL --security-opt=no-new-privileges --pids-limit 2048)
+          opts=(--rm --network none -e PYTEST_ADDOPTS=--deselect=tests/test_pip_audit.py::test_pip_audit_no_vulnerabilities --user 10001:10001 --cap-drop ALL --security-opt=no-new-privileges --pids-limit 2048)
           set +e
           docker run "${opts[@]}" local-repro-freqtrade candidate 2>&1 | tee "$RUNNER_TEMP/candidate.log"
           candidate_rc=${PIPESTATUS[0]}
@@ -43,3 +44,57 @@ jobs:
             echo "Baseline exit: $base_rc (diagnostic, not a waiver)" >> "$GITHUB_STEP_SUMMARY"
           fi
           exit "$candidate_rc"
+      - name: Mandatory dependency audit (isolated PyPI-only TLS)
+        if: ${{ !cancelled() && steps.build_image.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Only this upstream node needs advisory metadata. No project code or
+          # exchange clients are run on a general-purpose network.
+          nodeid=tests/test_pip_audit.py::test_pip_audit_no_vulnerabilities
+          image=local-repro-freqtrade
+          work="$(mktemp -d)"
+          net="audit-int-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          relay="audit-relay-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          trap 'docker rm -f "$relay" >/dev/null 2>&1 || :; docker network rm "$net" >/dev/null 2>&1 || :' EXIT
+          ip="$(python3 -c 'import ipaddress,socket; print(next(a for a in sorted({s[4][0] for s in socket.getaddrinfo("pypi.org",443,socket.AF_INET,socket.SOCK_STREAM)}) if ipaddress.ip_address(a).is_global))')"
+          cat >"$work/haproxy.cfg" <<EOF
+          global
+            log stdout format raw local0
+          defaults
+            mode tcp
+            timeout connect 10s
+            timeout client 45s
+            timeout server 45s
+          frontend pypi
+            bind *:443
+            tcp-request inspect-delay 5s
+            tcp-request content accept if { req.ssl_hello_type 1 } { req.ssl_sni -i pypi.org }
+            tcp-request content reject if { req.ssl_hello_type 1 }
+            tcp-request content reject if WAIT_END
+            default_backend metadata
+          backend metadata
+            server readonlypypi $ip:443
+          EOF
+          printf '%s\n' 'FROM haproxy:3.2-alpine' 'COPY --chmod=0444 haproxy.cfg /usr/local/etc/haproxy/haproxy.cfg' 'USER 65534:65534' >"$work/Dockerfile"
+          docker build --tag "$relay:local" "$work"
+          docker network create --internal "$net" >/dev/null
+          docker create --name "$relay" --network bridge --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges --sysctl net.ipv4.ip_unprivileged_port_start=443 \
+            "$relay:local" haproxy -db -f /usr/local/etc/haproxy/haproxy.cfg >/dev/null
+          docker network connect --alias pypi.org "$net" "$relay"
+          docker start "$relay" >/dev/null
+          docker run --rm --network "$net" --dns 127.0.0.1 --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL \
+            --security-opt=no-new-privileges --pids-limit 256 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+            -e PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 --entrypoint /bin/bash "$image" -ec '
+              test "$(git rev-parse HEAD)" = c427952b833b24d81d92d1118628de7d2ccfcb00
+              test "$(git hash-object tests/test_pip_audit.py)" = bae3f4b7fea6e3189ba289fd18ba40bacb944771
+              test "${GITHUB_ACTIONS:-}" != true
+              # No conftest hooks, exchange clients or custom pytest plugins. Real
+              # upstream test with the exact installed dependency environment.
+              rc=0
+              pytest --noconftest -p no:cacheprovider -c /dev/null --tb=short --showlocals \
+                --junitxml=/tmp/audit.xml "$1" || rc=$?
+              test "$rc" = 0 || { echo "Dependency audit failed (no waiver)."; exit "$rc"; }
+              python -c "import xml.etree.ElementTree as ET; t=ET.parse(\"/tmp/audit.xml\").getroot(); cases=t.findall(\".//testcase\"); assert len(cases)==1 and cases[0].get(\"name\")==\"test_pip_audit_no_vulnerabilities\" and not any(cases[0].find(k) is not None for k in (\"failure\",\"error\",\"skipped\"))"
+            ' bash "$nodeid"
