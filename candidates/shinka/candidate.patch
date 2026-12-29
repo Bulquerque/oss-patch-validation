@@ -1,0 +1,209 @@
+diff --git a/shinka/utils/eval_stop.py b/shinka/utils/eval_stop.py
+index d5ccd890acaf91e92661dc9e7d8c1b94002aff64..91220c90755ae64889011d04acfb22c6ccc1dff5 100644
+--- a/shinka/utils/eval_stop.py
++++ b/shinka/utils/eval_stop.py
+@@ -2,7 +2,9 @@
+ Early stopping methods for stochastic program evaluation.
+ 
+ These methods allow stopping evaluation early when we're confident that
+-the program's mean score won't beat (or will beat) a target threshold.
++the program's mean score won't beat (or will beat) a target threshold. For
++multiple finite trials, common rescaling of scores and target preserves the
++statistical decision up to floating-point precision.
+ """
+ 
+ from __future__ import annotations
+@@ -23,6 +25,16 @@ def _sp_stats():
+     return stats
+ 
+ 
++def _scaled_scores(scores: List[float], threshold: float) -> tuple[np.ndarray, float, float]:
++    """Express a sample and target in common units before estimating its variance."""
++    values = np.asarray(scores, dtype=float)
++    # Keep the existing single-trial fallback in its original units.
++    unit = float(np.max(np.abs(values))) if len(values) > 1 else 1.0
++    if not np.isfinite(unit) or unit == 0.0:
++        return values, threshold, 1.0
++    return values / unit, float(threshold) / unit, unit
++
++
+ @dataclass
+ class EarlyStopDecision:
+     """Result of an early stopping check."""
+@@ -112,16 +124,17 @@ class BayesianEarlyStop(EarlyStopMethod):
+                 reason=f"need at least {self.min_trials} trials",
+             )
+ 
+-        mean = np.mean(scores)
+-        std = np.std(scores, ddof=1) if n > 1 else 1.0
++        values, target, _ = _scaled_scores(scores, threshold)
++        mean = np.mean(values)
++        std = np.std(values, ddof=1) if n > 1 else 1.0
+ 
+         # Posterior standard error (using empirical variance)
+         posterior_se = std / np.sqrt(n)
+ 
+         # Avoid division by zero
+-        if posterior_se < 1e-10:
++        if posterior_se == 0:
+             # All scores are identical
+-            if mean > threshold:
++            if mean > target:
+                 return EarlyStopDecision(
+                     should_stop=True,
+                     prediction="beats",
+@@ -139,7 +152,7 @@ class BayesianEarlyStop(EarlyStopMethod):
+                 )
+ 
+         # P(μ > threshold | data) using normal approximation
+-        prob_beats = 1 - _sp_stats().norm.cdf(threshold, loc=mean, scale=posterior_se)
++        prob_beats = 1 - _sp_stats().norm.cdf(target, loc=mean, scale=posterior_se)
+ 
+         if prob_beats < self.prob_cutoff:
+             return EarlyStopDecision(
+@@ -199,12 +212,13 @@ class ConfidenceIntervalEarlyStop(EarlyStopMethod):
+                 reason=f"need at least {self.min_trials} trials",
+             )
+ 
+-        mean = np.mean(scores)
+-        se = _sp_stats().sem(scores)
++        values, target, unit = _scaled_scores(scores, threshold)
++        mean = np.mean(values)
++        se = _sp_stats().sem(values)
+ 
+         # Handle zero standard error
+-        if se < 1e-10:
+-            if mean > threshold:
++        if se == 0:
++            if mean > target:
+                 return EarlyStopDecision(
+                     should_stop=True,
+                     prediction="beats",
+@@ -227,21 +241,21 @@ class ConfidenceIntervalEarlyStop(EarlyStopMethod):
+         lower = mean - t_crit * se
+         upper = mean + t_crit * se
+ 
+-        if upper < threshold:
++        if upper < target:
+             return EarlyStopDecision(
+                 should_stop=True,
+                 prediction="fails",
+                 confidence=self.confidence,
+                 trials_used=n,
+-                reason=f"CI upper bound {upper:.4f} < threshold {threshold}",
++                reason=f"CI upper bound {float(upper) * unit:.4f} < threshold {threshold}",
+             )
+-        elif lower > threshold:
++        elif lower > target:
+             return EarlyStopDecision(
+                 should_stop=True,
+                 prediction="beats",
+                 confidence=self.confidence,
+                 trials_used=n,
+-                reason=f"CI lower bound {lower:.4f} > threshold {threshold}",
++                reason=f"CI lower bound {float(lower) * unit:.4f} > threshold {threshold}",
+             )
+ 
+         return EarlyStopDecision(
+@@ -249,7 +263,7 @@ class ConfidenceIntervalEarlyStop(EarlyStopMethod):
+             prediction="uncertain",
+             confidence=self.confidence,
+             trials_used=n,
+-            reason=f"CI [{lower:.4f}, {upper:.4f}] contains threshold {threshold}",
++            reason=f"CI [{float(lower) * unit:.4f}, {float(upper) * unit:.4f}] contains threshold {threshold}",
+         )
+ 
+ 
+@@ -295,13 +309,14 @@ class HybridEarlyStop(EarlyStopMethod):
+                 reason=f"need at least {self.min_trials} trials",
+             )
+ 
+-        mean = np.mean(scores)
+-        std = np.std(scores, ddof=1)
++        values, target, unit = _scaled_scores(scores, threshold)
++        mean = np.mean(values)
++        std = np.std(values, ddof=1)
+         se = std / np.sqrt(n)
+ 
+         # Handle zero standard error
+-        if se < 1e-10:
+-            if mean > threshold:
++        if se == 0:
++            if mean > target:
+                 return EarlyStopDecision(
+                     should_stop=True,
+                     prediction="beats",
+@@ -319,7 +334,7 @@ class HybridEarlyStop(EarlyStopMethod):
+                 )
+ 
+         # Bayesian probability
+-        prob_beats = 1 - _sp_stats().norm.cdf(threshold, loc=mean, scale=se)
++        prob_beats = 1 - _sp_stats().norm.cdf(target, loc=mean, scale=se)
+ 
+         # CI upper bound
+         alpha = 1 - self.ci_confidence
+@@ -327,13 +342,13 @@ class HybridEarlyStop(EarlyStopMethod):
+         upper_bound = mean + t_crit * se
+ 
+         # Check CI first (stronger signal)
+-        if upper_bound < threshold:
++        if upper_bound < target:
+             return EarlyStopDecision(
+                 should_stop=True,
+                 prediction="fails",
+                 confidence=self.ci_confidence,
+                 trials_used=n,
+-                reason=f"CI upper {upper_bound:.4f} < threshold (P(beats)={prob_beats:.4f})",
++                reason=f"CI upper {float(upper_bound) * unit:.4f} < threshold (P(beats)={prob_beats:.4f})",
+             )
+ 
+         # Then check Bayesian probability
+@@ -359,7 +374,7 @@ class HybridEarlyStop(EarlyStopMethod):
+             prediction="uncertain",
+             confidence=prob_beats,
+             trials_used=n,
+-            reason=f"P(beats)={prob_beats:.4f}, upper={upper_bound:.4f}, continuing",
++            reason=f"P(beats)={prob_beats:.4f}, upper={float(upper_bound) * unit:.4f}, continuing",
+         )
+ 
+ 
+diff --git a/tests/test_eval_stop_scale.py b/tests/test_eval_stop_scale.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9dc4dc921da125126206ffdad850bffa27a4f040
+--- /dev/null
++++ b/tests/test_eval_stop_scale.py
+@@ -0,0 +1,34 @@
++import numpy as np
++import pytest
++
++from shinka.utils.eval_stop import create_early_stop_method
++
++
++@pytest.mark.parametrize("method", ["bayesian", "ci", "hybrid"])
++@pytest.mark.parametrize("threshold", [-5.0, 0.1, 5.0])
++def test_decision_is_invariant_to_score_units(method: str, threshold: float) -> None:
++    stopper = create_early_stop_method(method)
++    expected = stopper.check([-1.0, 0.0, 1.0], threshold)
++    with np.errstate(over="raise", divide="raise", invalid="raise"):
++        for unit in (1e-11, 1e-200, 1e200):
++            actual = stopper.check([-unit, 0.0, unit], threshold * unit)
++            assert (actual.should_stop, actual.prediction) == (
++                expected.should_stop, expected.prediction
++            )
++            assert actual.confidence == pytest.approx(expected.confidence)
++
++
++@pytest.mark.parametrize("method", ["bayesian", "ci", "hybrid"])
++@pytest.mark.parametrize(("score", "prediction"), [(-1e-11, "fails"), (0.0, "fails"), (1e-11, "beats")])
++def test_constant_scores_still_decide(method: str, score: float, prediction: str) -> None:
++    result = create_early_stop_method(method).check([score] * 3, 0.0)
++    assert result.should_stop and result.prediction == prediction
++    assert result.confidence == 1.0
++
++
++@pytest.mark.parametrize("method", ["ci", "hybrid"])
++def test_unrepresentable_interval_bound_does_not_change_decision(method: str) -> None:
++    with np.errstate(over="raise"):
++        actual = create_early_stop_method(method).check([-1.6e308, 0.0, 1.6e308], 0.0)
++    assert not actual.should_stop and actual.prediction == "uncertain"
++    assert actual.reason is not None and "inf" in actual.reason
