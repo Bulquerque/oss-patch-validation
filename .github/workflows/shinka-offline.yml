@@ -1,0 +1,45 @@
+name: Isolated verification of shinka candidate
+'on':
+  push:
+    branches: ['verify/nine']
+    paths: ['candidates/shinka/**', '.github/workflows/shinka-offline.yml']
+permissions:
+  contents: read
+concurrency:
+  group: verify-shinka-candidate
+  cancel-in-progress: false
+jobs:
+  offline-suite:
+    if: github.repository == 'Bulquerque/oss-patch-validation' && github.ref == 'refs/heads/verify/nine'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build isolated dependency image
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo '48ee32d828dfb23603155cc81fffbe8929c85d6dc899e11a20833707b3e36230  candidates/shinka/candidate.patch' | sha256sum -c -
+          docker version --format '{{.Server.Version}}'
+          docker build --pull --tag local-repro-shinka candidates/shinka
+          docker image inspect --format '{{.Id}}' local-repro-shinka
+      - name: Full offline unit suite (baseline only if candidate fails)
+        shell: bash
+        run: |
+          set -euo pipefail
+          opts=(--rm --network none --user 10001:10001 --cap-drop ALL --security-opt=no-new-privileges --pids-limit 2048)
+          set +e
+          docker run "${opts[@]}" local-repro-shinka candidate 2>&1 | tee "$RUNNER_TEMP/candidate.log"
+          candidate_rc=${PIPESTATUS[0]}
+          set -e
+          echo "Candidate exit: $candidate_rc" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$candidate_rc" != 0 ]]; then
+            set +e
+            docker run "${opts[@]}" local-repro-shinka base 2>&1 | tee "$RUNNER_TEMP/baseline.log"
+            base_rc=${PIPESTATUS[0]}
+            set -e
+            echo "Baseline exit: $base_rc (diagnostic, not a waiver)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$candidate_rc"
